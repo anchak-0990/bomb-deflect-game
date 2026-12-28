@@ -41,6 +41,7 @@ a.catalog{color:#9db4ff;font-size:15px}
 <button id="btnSlow" title="Уповільнити час (S)">🐌 ×<b id="hSlow">0</b></button>
 <button id="btnPause">⏸ Пауза</button>
 <button id="btnSound">🔊</button>
+<span class="chip" id="saveChip" title="Прогрес зберігається автоматично">💾 —</span>
 </div>
 <div id="stage">
 <canvas id="cv"></canvas>
@@ -50,7 +51,9 @@ a.catalog{color:#9db4ff;font-size:15px}
 <p>Бомби падають на місто! Рухай <b>щит</b> унизу і відбивай їх назад у небо — відбита бомба вибухає в повітрі й дає очки. Пропустив — місто отримує шкоду.</p>
 <p>🖱️ Миша або палець — рух щита · ← → / A D — теж рух · S / кнопка 🐌 — уповільнення часу<br>Куди влучить бомба по щиту — туди вона й відлетить: краєм щита відбивай убік! Червону бомбу з таймером натискай прямо в повітрі.</p>
 <p id="bestLine"></p>
+<p id="saveLine"></p>
 <button class="big" id="btnPlay">▶ ГРАТИ</button>
+<button class="btn hidden" id="btnNew">↻ ЗАНОВО</button>
 <button class="btn" id="btnHow">🎮 Як грати</button>
 <a class="catalog" href="https://anchak-0990.github.io/anchak-games/">← До каталогу Anchak Games</a>
 </div>
@@ -134,7 +137,55 @@ let shieldW=110,shieldX=0,widthLvl=0,powerLvl=0,slowCharges=0,slowT=0;
 const WIDTH_MAX=6,POWER_MAX=5,SLOW_MAX=5;
 function chainRadius(){return 55+powerLvl*35;}
 let bombs=[],parts=[],texts=[],queue=0,spawnT=0,shake=0,time=0;
-let best=JSON.parse(localStorage.getItem('bombBest')||'{"score":0,"wave":0}');
+let best={score:0,wave:0};
+try{const b=JSON.parse(localStorage.getItem('bombBest')||'{}');best={score:Math.max(0,+b.score||0),wave:Math.max(0,+b.wave||0)};}catch(e){}
+const SAVE_KEY='bombSaveV1';
+let checkpoint=null; // стан на початку поточної хвилі або в магазині після хвилі
+function snapshot(phase){return{v:1,phase:phase||'play',wave,score,coins,city,cityMax,combo,deflected,missed,widthLvl,powerLvl,slowCharges,savedAt:Date.now()};}
+function validSave(d){return d&&d.v===1&&+d.wave>=1&&+d.city>0;}
+function readSave(){try{const d=JSON.parse(localStorage.getItem(SAVE_KEY)||'null');return validSave(d)?d:null;}catch(e){return null;}}
+function saveGame(){
+  if(!checkpoint)return false;
+  try{
+    const txt=JSON.stringify(checkpoint);
+    localStorage.setItem(SAVE_KEY,txt);
+    const back=localStorage.getItem(SAVE_KEY);
+    const ok=back===txt&&validSave(JSON.parse(back));
+    $('saveChip').textContent=ok?('💾 Збережено · хвиля '+checkpoint.wave):'⚠️ Не збережено';
+    return ok;
+  }catch(e){$('saveChip').textContent='⚠️ Не збережено';return false;}
+}
+function clearSave(){checkpoint=null;try{localStorage.removeItem(SAVE_KEY);}catch(e){}$('saveChip').textContent='💾 —';refreshMenu();}
+function saveBest(){if(score>best.score||wave>best.wave){best={score:Math.max(best.score,score),wave:Math.max(best.wave,wave)};try{localStorage.setItem('bombBest',JSON.stringify(best));}catch(e){}}}
+function refreshMenu(){
+  const d=readSave();
+  if(d){
+    $('btnPlay').textContent='↩ ПРОДОВЖИТИ';
+    $('btnNew').classList.remove('hidden');
+    $('saveLine').textContent='💾 Збережена гра: хвиля '+d.wave+' · ⭐ '+d.score+' · 🪙 '+d.coins+' · 🏙️ '+d.city+'/'+(d.cityMax||100);
+    $('saveChip').textContent='💾 Збережено · хвиля '+d.wave;
+  }else{
+    $('btnPlay').textContent='▶ ГРАТИ';
+    $('btnNew').classList.add('hidden');
+    $('saveLine').textContent='';
+    if(!checkpoint)$('saveChip').textContent='💾 —';
+  }
+  $('bestLine').textContent=best.score?('🏆 Рекорд: '+best.score+' очок · хвиля '+best.wave):'';
+}
+function applySave(d){
+  wave=Math.max(1,+d.wave||1);score=Math.max(0,+d.score||0);coins=Math.max(0,+d.coins||0);
+  cityMax=Math.max(1,+d.cityMax||100);city=Math.max(1,Math.min(cityMax,+d.city||100));
+  combo=Math.max(0,+d.combo||0);deflected=Math.max(0,+d.deflected||0);missed=Math.max(0,+d.missed||0);
+  widthLvl=Math.max(0,Math.min(WIDTH_MAX,+d.widthLvl||0));powerLvl=Math.max(0,Math.min(POWER_MAX,+d.powerLvl||0));
+  slowCharges=Math.max(0,Math.min(SLOW_MAX,+d.slowCharges||0));slowT=0;
+  shieldW=110+widthLvl*24;parts=[];texts=[];bombs=[];shieldX=W/2;
+}
+function continueGame(){
+  const d=readSave();if(!d){newGame();return;}
+  applySave(d);checkpoint=d;
+  if(d.phase==='shop'){state='shop';$('shopTitle').textContent='🌊 Хвилю '+wave+' відбито!';refreshShop();show('shop');updateHud();saveGame();}
+  else startWave();
+}
 const keys={};
 let pointerX=null;
 
@@ -161,13 +212,14 @@ function spawnBomb(type,x,y,vx,vy){
  if(type==='timer'){nb.fuseMax=nb.fuse=Math.max(1.5,Math.min(2.8,((H-64)-nb.y)*0.62/Math.max(80,nb.vy)));}
 }
 function startWave(){
- queue=waveCount(wave);spawnT=.4;bombs=[];state='play';hideAll();updateHud();
+ queue=waveCount(wave);spawnT=.4;bombs=[];state='play';hideAll();
+ checkpoint=snapshot('play');saveBest();saveGame();updateHud();
  banner('🌊 Хвиля '+wave);
 }
 function newGame(){
  wave=1;score=0;coins=0;city=100;cityMax=100;combo=0;deflected=0;missed=0;
  shieldW=110;widthLvl=0;powerLvl=0;slowCharges=0;slowT=0;parts=[];texts=[];
- shieldX=W/2;startWave();
+ shieldX=W/2;startWave();refreshMenu();
 }
 function hideAll(){['menu','how','pause','shop','over'].forEach(id=>$(id).classList.add('hidden'));}
 function show(id){hideAll();$(id).classList.remove('hidden');}
@@ -220,19 +272,19 @@ function deflect(b,inAir){
    spawnBomb('small',b.x+14,b.y-6,130,120);
    floatText(b.x,b.y-48,'✂️ Розщепилася!','#e1bee7');
  }
- updateHud();
+ saveBest();saveGame();updateHud();
 }
 function miss(b){
  const t=TYPES[b.type];
  explode(b.x,H-46,'#ff5252',34);noise(.4,.3);shake=Math.min(16,shake+9);
  if(t.dmg>0){city-=t.dmg;floatText(b.x,H-90,'🏙️ −'+t.dmg,'#ff8a80');}
  else floatText(b.x,H-90,'🌟 Бонус втрачено','#ffd54f');
- combo=0;missed++;updateHud();
+ combo=0;missed++;saveBest();saveGame();updateHud();
  if(city<=0){city=0;gameOver();}
 }
 function gameOver(){
  state='over';explode(W/2,H-60,'#ff7a1a',80);noise(.8,.4);
- if(score>best.score||wave>best.wave){best={score:Math.max(best.score,score),wave:Math.max(best.wave,wave)};localStorage.setItem('bombBest',JSON.stringify(best));}
+ saveBest();clearSave();
  $('overInfo').innerHTML='Ти дійшов до хвилі <b>'+wave+'</b>, відбив бомб: <b>'+deflected+'</b>, очок: <b>'+score+'</b>.<br>🏆 Рекорд: '+best.score+' очок, хвиля '+best.wave;
  show('over');updateHud();
 }
@@ -240,7 +292,7 @@ function waveDone(){
  const bonus=10+wave*5;coins+=bonus;score+=wave*20;
  $('shopTitle').textContent='🌊 Хвилю '+wave+' відбито!';
  $('shopInfo').innerHTML='Бонус: +'+bonus+' 🪙 · Очки: '+score+' · Монети: '+coins+' · Місто: '+city+'/'+cityMax;
- refreshShop();state='shop';show('shop');beep(660,.15,'sine',.12);setTimeout(()=>beep(880,.2,'sine',.12),140);
+ checkpoint=snapshot('shop');saveBest();saveGame();refreshShop();state='shop';show('shop');updateHud();beep(660,.15,'sine',.12);setTimeout(()=>beep(880,.2,'sine',.12),140);
 }
 function refreshShop(){
  const wCost=25+widthLvl*22,rCost=20,pCost=30+powerLvl*35,sCost=25;
@@ -254,10 +306,10 @@ function refreshShop(){
  $('buySlow').disabled=slowCharges>=SLOW_MAX||coins<sCost;
  $('shopInfo').innerHTML='Очки: '+score+' · Монети: 🪙 '+coins+' · Місто: '+city+'/'+cityMax;
 }
-$('buyWidth').onclick=()=>{const c=25+widthLvl*22;if(widthLvl<WIDTH_MAX&&coins>=c){coins-=c;widthLvl++;shieldW=110+widthLvl*24;beep(700,.1);refreshShop();updateHud();}};
-$('buyRepair').onclick=()=>{if(coins>=20&&city<cityMax){coins-=20;city=Math.min(cityMax,city+30);beep(700,.1);refreshShop();updateHud();}};
-$('buyPower').onclick=()=>{const c=30+powerLvl*35;if(powerLvl<POWER_MAX&&coins>=c){coins-=c;powerLvl++;beep(700,.1);refreshShop();updateHud();}};
-$('buySlow').onclick=()=>{if(slowCharges<SLOW_MAX&&coins>=25){coins-=25;slowCharges++;beep(700,.1);refreshShop();updateHud();}};
+$('buyWidth').onclick=()=>{const c=25+widthLvl*22;if(widthLvl<WIDTH_MAX&&coins>=c){coins-=c;widthLvl++;shieldW=110+widthLvl*24;beep(700,.1);checkpoint=snapshot('shop');saveGame();refreshShop();updateHud();}};
+$('buyRepair').onclick=()=>{if(coins>=20&&city<cityMax){coins-=20;city=Math.min(cityMax,city+30);beep(700,.1);checkpoint=snapshot('shop');saveGame();refreshShop();updateHud();}};
+$('buyPower').onclick=()=>{const c=30+powerLvl*35;if(powerLvl<POWER_MAX&&coins>=c){coins-=c;powerLvl++;beep(700,.1);checkpoint=snapshot('shop');saveGame();refreshShop();updateHud();}};
+$('buySlow').onclick=()=>{if(slowCharges<SLOW_MAX&&coins>=25){coins-=25;slowCharges++;beep(700,.1);checkpoint=snapshot('shop');saveGame();refreshShop();updateHud();}};
 $('btnNext').onclick=()=>{wave++;startWave();};
 
 function shieldY(){return H-64;}
@@ -276,7 +328,7 @@ cv.addEventListener('pointerdown',e=>{
  if(state==='play'){const tb=bombs.find(b=>!b.dead&&b.state==='fall'&&b.type==='timer'&&Math.hypot(b.x-mx,b.y-my)<=b.r+16);
    if(tb){floatText(tb.x,tb.y-34,'⏱️ Знешкоджено вчасно!','#a5d6a7');deflect(tb,true);return;}}
  setPointer(e);});
-function useSlow(){if(state==='play'&&slowCharges>0&&slowT<=0){slowCharges--;slowT=4;banner('🐌 Час уповільнено!');beep(220,.3,'sine',.12);updateHud();}}
+function useSlow(){if(state==='play'&&slowCharges>0&&slowT<=0){slowCharges--;slowT=4;if(checkpoint){checkpoint.slowCharges=slowCharges;saveGame();}banner('🐌 Час уповільнено!');beep(220,.3,'sine',.12);updateHud();}}
 $('btnSlow').onclick=useSlow;
 window.addEventListener('keydown',e=>{
  keys[e.code]=true;
@@ -286,16 +338,17 @@ window.addEventListener('keydown',e=>{
 });
 window.addEventListener('keyup',e=>{keys[e.code]=false;});
 window.addEventListener('blur',()=>{for(const k in keys)keys[k]=false;});
-function pauseGame(){if(state!=='play')return;state='pause';show('pause');}
+function pauseGame(){if(state!=='play')return;saveBest();saveGame();state='pause';show('pause');}
 function resumeGame(){if(state!=='pause')return;state='play';hideAll();}
 $('btnPause').onclick=()=>{if(state==='play')pauseGame();else if(state==='pause')resumeGame();};
 $('btnResume').onclick=resumeGame;
-$('btnPlay').onclick=newGame;
+$('btnPlay').onclick=()=>{if(readSave())continueGame();else newGame();};
+$('btnNew').onclick=()=>{if(confirm('Почати заново? Збережений прогрес скинеться, рекорд лишиться.')){clearSave();newGame();}};
 $('btnAgain').onclick=newGame;
-$('btnRestart').onclick=newGame;
+$('btnRestart').onclick=()=>{if(confirm('Почати заново? Збережений прогрес скинеться, рекорд лишиться.')){clearSave();newGame();}};
 $('btnHow').onclick=()=>show('how');
 $('btnPauseHow').onclick=()=>show('how');
-$('btnHowBack').onclick=()=>{if(state==='pause')show('pause');else show('menu');};
+$('btnHowBack').onclick=()=>{if(state==='pause')show('pause');else{refreshMenu();show('menu');}};
 
 // ---------- логіка ----------
 function step(dt){
@@ -323,7 +376,7 @@ function step(dt){
      if(b.type==='timer'){
        b.fuse-=bdt;
        if(b.fuse<=0){b.dead=true;explode(b.x,b.y,'#e53935',36);noise(.35,.3);shake=Math.min(14,shake+8);
-         city-=TYPES.timer.dmg;combo=0;missed++;floatText(b.x,b.y-30,'⏱️ Вибухнула! 🏙️ −'+TYPES.timer.dmg,'#ff8a80');updateHud();
+         city-=TYPES.timer.dmg;combo=0;missed++;floatText(b.x,b.y-30,'⏱️ Вибухнула! 🏙️ −'+TYPES.timer.dmg,'#ff8a80');saveBest();saveGame();updateHud();
          if(city<=0){city=0;gameOver();}continue;}
      }
      // відбиття щитом
@@ -433,7 +486,9 @@ function loop(now){
  fx(dt);draw();
  requestAnimationFrame(loop);
 }
-resize();shieldX=W/2;updateHud();show('menu');
+window.addEventListener('beforeunload',()=>{saveBest();saveGame();});
+document.addEventListener('visibilitychange',()=>{if(document.hidden){saveBest();saveGame();}});
+resize();shieldX=W/2;refreshMenu();updateHud();show('menu');
 requestAnimationFrame(loop);
 </script>
 </body>
